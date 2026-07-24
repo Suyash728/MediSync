@@ -124,7 +124,7 @@ export default function LandingPage() {
         <div className="container flex flex-col sm:flex-row items-center justify-between gap-2">
           <div className="flex items-center gap-1.5">
             <Heart className="h-3.5 w-3.5 fill-muted-foreground" aria-hidden="true" />
-            <span>MediSync — CodeFusion 2026</span>
+            <span>MediSync — Hackathon Build 2026</span>
           </div>
           <p>Your data stays yours. Always.</p>
         </div>
