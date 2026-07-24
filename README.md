@@ -76,9 +76,6 @@ Select records, set an expiry, optionally label a recipient, and generate a read
 ### 🖨️ Documents-only PDF export
 Select records from the timeline and print just the **original documents** — no summaries, tables, or app chrome. A clean, doctor-ready printout, generated entirely client-side.
 
-### ✏️ Human-in-the-loop correction
-AI extraction can be wrong. Every extracted medication and lab value is directly editable, with a "✓ Verified" badge marking human-confirmed data — addressing hallucination risk honestly instead of hiding it.
-
 ### 📱 Installable PWA
 Add to home screen on iOS, Android, or desktop (Chrome / Edge / Safari) for an app-like experience with offline app-shell loading. No app store, no download.
 
