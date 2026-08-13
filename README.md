@@ -104,7 +104,7 @@ Add to home screen on iOS, Android, or desktop (Chrome / Edge / Safari) for an a
 ```
 ┌─────────────────┐         ┌──────────────────┐         ┌─────────────────┐
 │   Next.js PWA   │ ◄─────► │  FastAPI Backend │ ◄─────► │    Supabase     │
-│ (Vercel, React) │  REST   │    (Railway)     │         │ Postgres+pgvector│
+│ (Vercel, React) │  REST   │    (Railway)     │         │Postgres+pgvector│
 │                 │  + JWT  │                  │         │  Auth + Storage │
 └─────────────────┘         └──────────────────┘         └─────────────────┘
                                       │
