@@ -1,5 +1,7 @@
 # MediSync — The Invisible Health Ledger
 
+> 🏆 **1st place at Code Fusion 2026 Hackathon**
+
 **A patient-owned health record platform that turns any medical document — typed or handwritten — into a structured, searchable, multilingual health timeline, with automatic drug-conflict detection, grounded AI chat over your own records, and consent-based sharing.**
 
 🔗 **Live App:** https://medi-sync-livid.vercel.app

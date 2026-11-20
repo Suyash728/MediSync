@@ -129,18 +129,9 @@ This is a 5-day scoped update (14–18 July 2026) for simultaneous submission to
 HackVenture and Build in AI for India. It is NOT a rewrite. Git commit timestamps
 must stay inside that window for both hackathons' eligibility.
 
-**Team and branch model:** Two people, two coding agents, working in parallel:
-- `backend-dev`: Claude Code (Suyash) — backend features, RAG, tier gating, rate limiting
-- `frontend-dev`: Antigravity/Gemini (teammate) — UI overhaul, chat panel, dashboard
-
-Both branches merge into `main` at defined phase checkpoints. Both agents should
-assume the other branch is moving concurrently and avoid assumptions about files
-only the other track owns.
-
-**Conflict-avoidance notes:** `frontend/app/(patient)/record/[id]/page.tsx` is an
-exception to the backend/** vs frontend/** split — both tracks touched it this
-phase (A5's TTS integration, B3's access-layer gating). Check it explicitly at
-every merge checkpoint from here on, not just this file.
+**Project model:** Solo project (Suyash). Phase work was split into a backend track
+(`backend-dev`, "A" phases) and a frontend track (`frontend-dev`, "B" phases); both
+are merged into `main`, which is now the only working branch.
 
 **Locked scope (dependency order):**
 1. Embedding-on-upload pipeline
@@ -161,7 +152,7 @@ Diet/lifestyle/workout advice was explicitly considered and cut — do not add i
   manually in Supabase table editor for demo — no real payment integration this phase
 
 **CLAUDE.md updates:** This file gets a short "Phase N update" append after every
-phase completes, so both agents always have current context without re-reading
+phase completes, so the current context is always available without re-reading
 conversation history.
 
 ### Phase A1 complete (embedding pipeline)
@@ -226,19 +217,8 @@ Ungated free surfaces: Document uploads, timeline/record viewing, drug-conflict 
   middleware, no Redis.
 - frontend/app/api/tts/route.ts removed; record page now calls the backend via a new
   ttsApi.synthesise() helper in lib/api.ts and plays audio_url directly (no blob/object-URL).
-- KNOWN DEVIATION: the 402 (trial expired) handling in record/[id]/page.tsx does NOT use
-  PaidGate/useAccess — that access-layer stack (AccessControl.tsx, AccessContext.tsx,
-  FloatingChat.tsx's 402 handler) only exists on frontend-dev, unmerged as of this branch.
-  Used a self-contained `err instanceof APIError && err.status === 402` toast + "Upgrade"
-  button instead, marked with a TODO comment in the handleTts() catch block. This MUST be
-  swapped for <PaidGate>/useAccess once frontend-dev merges — do not let the TODO survive
-  past that merge.
-- EXPECTED MERGE CONFLICT: frontend-dev has independently modified this same
-  record/[id]/page.tsx (145-line B3 change touching the same TTS handler region). At the
-  M3 merge checkpoint, resolve by keeping backend-dev's ttsApi.synthesise() call + audio_url
-  playback logic (the actual backend integration) but taking frontend-dev's PaidGate/useAccess
-  version of the 402 branch, deleting the toast-based TODO fallback entirely rather than
-  merging both.
+- record/[id]/page.tsx wraps the summary and TTS controls in <PaidGate>/useAccess; the
+  402 branch in handleTts() is only a race fallback for a trial that expires mid-session.
 
 ### Phase B4 complete (dashboard suggestions)
 Live "Suggested check-ups" card wired to GET /suggestions/ + POST /suggestions/refresh,
@@ -261,3 +241,23 @@ taint). Free feature, not gated — only share-link creation is paid.
 Mobile responsiveness fixed (max-height + internal scroll, safe-area padding, no desktop
 change); copy updated for 2.0 — introduces Ask-your-records chat and cached check-up
 suggestions, frames the 7-day trial vs. free-forever split.
+
+### Hardening pass (21 Nov 2026, from external code reviews)
+- `.single()` → `.maybe_single()` everywhere in the backend. In postgrest 2.x `.single()`
+  RAISES on zero rows, so every `if not result.data: 404` was really a 500. `maybe_single().execute()`
+  returns `None` (not an empty response) — always check `if not result or not result.data`.
+  Unknown share tokens now return a uniform 403.
+- Rate-limit key = rightmost X-Forwarded-For (`utils/limiter.py client_ip`); before this, all users
+  behind Railway's proxy shared one bucket. Limits: upload 10/min, chat 20/min, TTS 5/min, share view 10/min.
+- Upload: size checked on a bounded read, file type from magic bytes (not client Content-Type), DB
+  persistence wrapped so records can't stick in `processing`; audit action is now `upload`.
+- Migration 015: `access_log` is server-write-only (client INSERT policy dropped) + `upload` action.
+  NOT YET APPLIED to the live Supabase project.
+- Share view returns explicit columns only (no `raw_text`/`file_path`), one embedded query (no N+1).
+- Drug conflicts deduped on normalised names + upsert(ignore_duplicates); deleting a record prunes
+  alerts whose drugs no longer exist (`conflict.prune_orphaned_conflicts`).
+- Groq→Gemini fallback only on 429/5xx/connection errors/missing key — 4xx bugs now surface.
+- `ENVIRONMENT` defaults to `production` (docs + openapi.json hidden unless explicitly dev).
+- Frontend: middleware matches whole path segments (legacy `/shared/<token>` is public again),
+  `safeRedirectPath()` in lib/utils.ts guards login/callback redirects, security headers in
+  next.config.js (no-referrer on share pages), UploadZone uses `api.upload()`.
