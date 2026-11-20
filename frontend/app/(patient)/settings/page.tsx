@@ -77,7 +77,6 @@ export default function SettingsPage() {
   const [deleting,          setDeleting]          = useState(false);
 
   const loadingProfile = profileState === "loading";
-  console.log("[settings] render — profileState:", profileState, "selectedLang:", selectedLang);
 
   // ── Load profile ────────────────────────────────────────────────────────────
 
@@ -87,7 +86,6 @@ export default function SettingsPage() {
 
     // 1. Confirm we have a logged-in user
     const { data: { user } } = await supabase.auth.getUser();
-    console.log("[settings] auth.getUser result:", user?.id ?? "NO USER");
     if (!user) { setProfileState("error"); return; }
 
     // 2. Fetch the profile row
@@ -96,8 +94,6 @@ export default function SettingsPage() {
       .select("full_name, email, date_of_birth, abha_number, preferred_language")
       .eq("id", user.id)
       .single();
-
-    console.log("[settings] profiles SELECT raw result:", { data, error });
 
     // 3. If the profile row is missing (signup trigger may have failed), insert one now
     if (error?.code === "PGRST116" || !data) {
@@ -114,7 +110,6 @@ export default function SettingsPage() {
         .select("full_name, email, date_of_birth, abha_number, preferred_language")
         .single();
 
-      console.log("[settings] profiles INSERT result:", { inserted, insertError });
 
       if (insertError || !inserted) {
         setProfileState("error");
@@ -125,7 +120,7 @@ export default function SettingsPage() {
     }
 
     if (error || !data) {
-      console.log("[settings] falling through to error state. error:", error);
+      console.error("[settings] could not load profile:", error?.message);
       setProfileState("error");
       return;
     }
@@ -135,8 +130,6 @@ export default function SettingsPage() {
       ...(data as Profile),
       email: (data as Profile).email ?? user.email ?? null,
     };
-    console.log("[settings] merged profile:", merged);
-    console.log("[settings] calling setSelectedLang with:", merged.preferred_language ?? "en-IN");
     setProfile(merged);
     setSelectedLang(merged.preferred_language ?? "en-IN");
     setProfileState("loaded");

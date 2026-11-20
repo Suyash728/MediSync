@@ -11,11 +11,13 @@
 
 import { NextResponse, type NextRequest } from "next/server";
 import { createServerClient } from "@supabase/ssr";
+import { safeRedirectPath } from "@/lib/utils";
 
 export async function GET(request: NextRequest) {
   const requestUrl = new URL(request.url);
   const code       = requestUrl.searchParams.get("code");
-  const next       = requestUrl.searchParams.get("next") ?? "/dashboard";
+  // safeRedirectPath blocks open redirects like ?next=//evil.com
+  const next       = safeRedirectPath(requestUrl.searchParams.get("next"));
 
   if (!code) {
     // No code — something went wrong upstream; send to login

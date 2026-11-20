@@ -10,7 +10,7 @@ Write path (upload pipeline):
       Embeds the chunks via services.embeddings and upserts them into the
       record_chunks table (idempotent: old chunks are deleted first).
 
-Read path (/api/chat endpoint):
+Read path (/chat endpoint):
   search_records(user_id, query, k)
       Embeds the query and calls the match_record_chunks RPC, passing user_id
       as p_user_id so the RPC's own WHERE clause scopes results.  RLS is NOT
@@ -43,9 +43,10 @@ _MAX_CHUNK_LEN = 300
 
 # Minimum cosine similarity for a retrieval result to be considered relevant.
 # When the top match falls below this threshold, is_relevant() returns False and
-# the /api/chat endpoint refuses to answer rather than risk hallucinating an
+# the /chat endpoint refuses to answer rather than risk hallucinating an
 # answer from unrelated context.  Tune this value against real patient queries;
-# 0.65 is a conservative starting point for 768-dim Gemini embeddings.
+# 0.58 was tuned empirically (Phase A2) against medical vs. adversarial queries;
+# 0.65 was the original conservative starting point for 768-dim Gemini embeddings.
 SIMILARITY_FLOOR = 0.58
 
 
@@ -184,7 +185,7 @@ async def embed_and_store_chunks(
     logger.info("Stored %d RAG chunk(s) for record %.8s.", len(rows), record_id)
 
 
-# ── Retrieval (used by /api/chat endpoint) ────────────────────────────────────
+# ── Retrieval (used by /chat endpoint) ────────────────────────────────────
 
 async def search_records(user_id: str, query: str, k: int = 5) -> list[dict]:
     """Semantic search over the caller's records via the match_record_chunks RPC.
@@ -343,7 +344,7 @@ async def generate_checkup_suggestions(user_id: str) -> list[dict]:
 def is_relevant(matches: list[dict]) -> bool:
     """Return True only when retrieval found something above SIMILARITY_FLOOR.
 
-    This is the deterministic refusal gate for /api/chat: if the top result's
+    This is the deterministic refusal gate for /chat: if the top result's
     cosine similarity does not clear the floor, the patient's question has no
     grounding in their actual records and we must refuse rather than let the LLM
     confabulate an answer.  The LLM is never called when this returns False.

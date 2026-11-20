@@ -3,7 +3,7 @@ POST /upload — Document ingestion pipeline (refactored Phase 1 patch).
 
 Pipeline (in order):
   1.  Verify JWT → get patient_id
-  2.  Validate file type (PDF / JPEG / PNG) and size (≤ 20 MB)
+  2.  Validate size (≤ 20 MB) and real file type from magic bytes (PDF / JPEG / PNG)
   3.  Save raw bytes to a temp file → upload to Supabase Storage
   4.  Create health_records row (status=processing)
   5.  OCR → raw_text
@@ -41,7 +41,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, Form, status
+from fastapi import APIRouter, Depends, HTTPException, Request, UploadFile, Form, status
 
 from models.schemas import ProcessingStatus, RecordType
 from services import ocr, ner, llm, reference_lookup
@@ -50,6 +50,7 @@ from services import rag as rag_svc
 from utils.access import check_access
 from utils.auth import get_current_patient
 from utils.db import get_supabase
+from utils.limiter import limiter
 from utils.storage import upload_file, ALLOWED_TYPES
 
 logger = logging.getLogger(__name__)
@@ -59,13 +60,31 @@ router = APIRouter()
 MAX_UPLOAD_BYTES = 20 * 1024 * 1024   # 20 MB
 
 
+def _sniff_content_type(head: bytes) -> str | None:
+    """Identify the real file type from its first bytes ("magic bytes").
+
+    The Content-Type header is chosen by the client and can claim anything,
+    so we check the file's signature before it reaches storage / OCR.
+    Returns the MIME type, or None if it is not a PDF, JPEG or PNG.
+    """
+    if head.startswith(b"%PDF-"):
+        return "application/pdf"
+    if head.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if head.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    return None
+
+
 @router.post(
     "/",
     response_model=dict,
     status_code=status.HTTP_201_CREATED,
     summary="Upload and process a medical document",
 )
+@limiter.limit("10/minute")   # each upload triggers paid OCR / LLM / embedding calls
 async def upload_document(
+    request:       Request,
     file:          UploadFile,
     record_type:   str = Form(...),
     title:         str = Form(...),
@@ -89,18 +108,21 @@ async def upload_document(
             detail=f"Invalid record_type. Choose from: {[r.value for r in RecordType]}",
         )
 
-    content_type = file.content_type or ""
-    if content_type not in ALLOWED_TYPES:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail=f"Unsupported file type '{content_type}'. Allowed: PDF, JPEG, PNG.",
-        )
-
-    file_bytes = await file.read()
+    # Read at most MAX + 1 bytes: enough to tell "too big" without pulling an
+    # arbitrarily large body into memory first.
+    file_bytes = await file.read(MAX_UPLOAD_BYTES + 1)
     if len(file_bytes) > MAX_UPLOAD_BYTES:
         raise HTTPException(
             status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
             detail="File exceeds 20 MB limit.",
+        )
+
+    # Trust the file's own signature, not the client-supplied Content-Type.
+    content_type = _sniff_content_type(file_bytes[:8])
+    if content_type is None:
+        raise HTTPException(
+            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
+            detail="Unsupported file type. Allowed: PDF, JPEG, PNG.",
         )
 
     # ── 2. Upload to Supabase Storage ─────────────────────────────────────────
@@ -221,10 +243,10 @@ async def upload_document(
             supabase.table("profiles")
             .select("preferred_language")
             .eq("id", patient_id)
-            .single()
+            .maybe_single()
             .execute()
         )
-        fetched = (lang_result.data or {}).get("preferred_language")
+        fetched = ((lang_result.data if lang_result else None) or {}).get("preferred_language")
         if fetched:
             preferred_language = fetched
     except Exception as exc:
@@ -247,18 +269,24 @@ async def upload_document(
             logger.info("[%s] Summary skipped — patient not on active plan", record_id[:8])
 
     # ── 9. Persist extracted rows ─────────────────────────────────────────────
+    # Wrapped like the pipeline above: if an insert fails, the record must end
+    # up 'failed' (step 11), never stuck in 'processing'.
 
-    if medications_rows:
-        supabase.table("medications").insert(medications_rows).execute()
-        logger.info("[%s] Inserted %d medication rows.", record_id[:8], len(medications_rows))
+    try:
+        if medications_rows:
+            supabase.table("medications").insert(medications_rows).execute()
+            logger.info("[%s] Inserted %d medication rows.", record_id[:8], len(medications_rows))
 
-    logger.debug(
-        "[%s] Lab value rows before insert (%d): %s",
-        record_id[:8], len(lab_value_rows), lab_value_rows,
-    )
-    if lab_value_rows:
-        supabase.table("lab_values").insert(lab_value_rows).execute()
-        logger.info("[%s] Inserted %d lab_value rows.", record_id[:8], len(lab_value_rows))
+        logger.debug(
+            "[%s] Lab value rows before insert (%d): %s",
+            record_id[:8], len(lab_value_rows), lab_value_rows,
+        )
+        if lab_value_rows:
+            supabase.table("lab_values").insert(lab_value_rows).execute()
+            logger.info("[%s] Inserted %d lab_value rows.", record_id[:8], len(lab_value_rows))
+    except Exception as exc:
+        error_msg = f"Failed to save extracted data: {exc}"
+        logger.error("[%s] Persist error: %s", record_id[:8], exc, exc_info=True)
 
     # ── 10. Determine final status ─────────────────────────────────────────────
     # needs_review: extraction completed with no structured output at all.
@@ -281,7 +309,21 @@ async def upload_document(
         "processing_status": final_status,
         "processing_error":  error_msg,
     }
-    supabase.table("health_records").update(update_payload).eq("id", record_id).execute()
+    try:
+        supabase.table("health_records").update(update_payload).eq("id", record_id).execute()
+    except Exception as exc:
+        # Last resort: try a minimal 'failed' update so the record is not left
+        # in 'processing'. If even this fails, the DB is unreachable and the
+        # 500 below is the honest answer.
+        logger.error("[%s] Final status update failed: %s", record_id[:8], exc, exc_info=True)
+        supabase.table("health_records").update({
+            "processing_status": ProcessingStatus.failed.value,
+            "processing_error":  "Could not save processing results.",
+        }).eq("id", record_id).execute()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Could not save processing results. Please try again.",
+        ) from exc
 
     # ── 11b. Drug-conflict detection ─────────────────────────────────────────
     # Run only when new medications were added and the pipeline succeeded.
@@ -302,7 +344,7 @@ async def upload_document(
 
     # ── 11c. RAG — embed and store record chunks ──────────────────────────────
     # Build natural-language sentences from extracted data and store their
-    # 768-dim embeddings in record_chunks for later /api/chat retrieval.
+    # 768-dim embeddings in record_chunks for later /chat retrieval.
     # Non-fatal: a Gemini API error must never block the upload response.
     if not error_msg:
         try:
@@ -340,20 +382,25 @@ async def upload_document(
             )
 
     # ── 12. Write access_log ──────────────────────────────────────────────────
+    # Logged as its own "upload" action (migration 015), not as a "view".
+    # Non-fatal: the record is already saved, so an audit-write hiccup should
+    # not turn a successful upload into an error response.
 
-    supabase.table("access_log").insert({
-        "patient_id": patient_id,
-        "record_id":  record_id,
-        "action":     "view",
-        "actor_type": "patient",
-        "actor_id":   patient_id,
-        "metadata": {
-            "event":       "upload",
-            "record_type": record_type,
-            "file_name":   file.filename,
-            "status":      final_status,
-        },
-    }).execute()
+    try:
+        supabase.table("access_log").insert({
+            "patient_id": patient_id,
+            "record_id":  record_id,
+            "action":     "upload",
+            "actor_type": "patient",
+            "actor_id":   patient_id,
+            "metadata": {
+                "record_type": record_type,
+                "file_name":   file.filename,
+                "status":      final_status,
+            },
+        }).execute()
+    except Exception as exc:
+        logger.error("[%s] access_log write failed: %s", record_id[:8], exc)
 
     # ── 13. Build and return response ─────────────────────────────────────────
 

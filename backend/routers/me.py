@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from utils.access import parse_trial_end
 from utils.auth import get_current_patient
 from utils.db import get_supabase
 
@@ -47,26 +48,17 @@ async def get_access_status(
         supabase.table("profiles")
         .select("is_paid, trial_ends_at")
         .eq("id", patient_id)
-        .single()
+        .maybe_single()
         .execute()
     )
 
-    row: dict = result.data or {}
+    # maybe_single() returns None (not an empty response) when no row matches.
+    row: dict = (result.data if result else None) or {}
     is_paid: bool = bool(row.get("is_paid", False))
-    trial_raw = row.get("trial_ends_at")
+    trial_dt = parse_trial_end(row.get("trial_ends_at"))
 
-    trial_ends_at: str | None = None
-    has_trial: bool = False
-
-    if trial_raw:
-        if isinstance(trial_raw, str):
-            trial_dt = datetime.fromisoformat(trial_raw.replace("Z", "+00:00"))
-        else:
-            trial_dt = trial_raw
-        if trial_dt.tzinfo is None:
-            trial_dt = trial_dt.replace(tzinfo=timezone.utc)
-        trial_ends_at = trial_dt.isoformat()
-        has_trial = datetime.now(timezone.utc) < trial_dt
+    trial_ends_at: str | None = trial_dt.isoformat() if trial_dt else None
+    has_trial: bool = trial_dt is not None and datetime.now(timezone.utc) < trial_dt
 
     has_access: bool = is_paid or has_trial
 

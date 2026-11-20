@@ -17,7 +17,7 @@ NOTE: request field is "language_code" (default "en-IN").
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from services import tts as tts_svc
 from utils.access import require_active_access
@@ -31,7 +31,9 @@ router = APIRouter()
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
 class TtsRequest(BaseModel):
-    text: str
+    # Bounded: on a cache miss every chunk of text is a paid Sarvam call.
+    # 5000 chars comfortably covers an AI summary (the only text we read aloud).
+    text: str = Field(..., min_length=1, max_length=5000)
     language_code: str = "en-IN"
 
 

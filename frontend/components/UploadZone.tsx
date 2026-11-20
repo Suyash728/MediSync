@@ -30,6 +30,7 @@ import {
   CardTitle,
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
+import { api } from "@/lib/api";
 import { createClient } from "@/lib/supabase";
 import type { RecordType, DrugConflict } from "@/lib/types";
 
@@ -175,24 +176,13 @@ export function UploadZone({ onSuccess }: Props) {
     }, 4000);
 
     try {
-      const backendUrl = process.env.NEXT_PUBLIC_BACKEND_URL!;
-      const res = await fetch(`${backendUrl}/upload/`, {
-        method: "POST",
-        // Do NOT set Content-Type — the browser sets it with the multipart boundary
-        headers: {
-          Authorization: `Bearer ${session.access_token}`,
-        },
-        body: formData,
-      });
+      // Goes through lib/api.ts like every other call: same backend URL
+      // fallback and the same APIError (with .status) on failure.
+      const result = await api.upload<UploadResult>(
+        "/upload/", formData, session.access_token,
+      );
 
       clearInterval(stepTimer);
-
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({})) as { detail?: string };
-        throw new Error(body.detail ?? `Server error (${res.status})`);
-      }
-
-      const result: UploadResult = await res.json();
       setDone(true);
       onSuccess(result);
 

@@ -28,6 +28,18 @@ from utils.storage import get_signed_url
 logger = logging.getLogger(__name__)
 router = APIRouter()
 
+# Columns a clinician is allowed to see on a shared record. Deliberately NOT
+# "*": that would also send raw_text (the full OCR dump of the document),
+# processing_error and other internals the clinician page never shows.
+# medications / lab_values are pulled in the same query via PostgREST
+# resource embedding (their record_id FK) instead of 2 extra queries per record.
+_SHARED_RECORD_COLUMNS = (
+    "id, record_type, title, document_date, facility, doctor, summary, "
+    "processing_status, file_path, "
+    "medications(id, name, dosage, frequency, duration, is_active, low_confidence), "
+    "lab_values(id, test_name, value, unit, reference_range, reference_source, is_abnormal)"
+)
+
 
 @router.post("/", summary="Create a share grant and return a shareable token [paid]")
 async def create_share_grant(
@@ -72,10 +84,10 @@ async def create_share_grant(
             .select("title, document_date")
             .eq("id", str(body.scope_record_ids[0]))
             .eq("patient_id", patient_id)
-            .single()
+            .maybe_single()
             .execute()
         )
-        if rec.data:
+        if rec and rec.data:
             record_title = rec.data.get("title")
             record_date  = rec.data.get("document_date")
 
@@ -136,10 +148,11 @@ async def revoke_share_grant(
         .select("id, patient_id")
         .eq("id", grant_id)
         .eq("patient_id", patient_id)   # explicit ownership check — not relying on RLS
-        .single()
+        .maybe_single()
         .execute()
     )
-    if not existing.data:
+    # maybe_single() returns None when no row matches → clean 404, not a 500.
+    if not existing or not existing.data:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Share grant not found.",
@@ -184,11 +197,14 @@ async def view_shared_records(request: Request, token: str) -> dict:
         supabase.table("share_grants")
         .select("*")
         .eq("token", token)
-        .single()
+        .maybe_single()
         .execute()
     )
 
-    if not result.data:
+    # maybe_single() returns None for an unknown token. Before this used
+    # .single(), which raised → 500 for unknown tokens but 403 for revoked
+    # ones, leaking which tokens exist. Now every bad token is a uniform 403.
+    if not result or not result.data:
         # 403, not 404 — prevents enumeration of valid token prefixes
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Access denied.")
 
@@ -212,7 +228,7 @@ async def view_shared_records(request: Request, token: str) -> dict:
     # Build the scoped health_records query based on what the patient chose to share
     query = (
         supabase.table("health_records")
-        .select("*")
+        .select(_SHARED_RECORD_COLUMNS)
         .eq("patient_id", patient_id)
         .order("document_date", desc=True)
     )
@@ -228,35 +244,26 @@ async def view_shared_records(request: Request, token: str) -> dict:
     records_result = query.execute()
     raw_records: list[dict] = records_result.data
 
-    # Enrich each record: signed URL for the original document + child rows.
+    # Swap each record's internal storage path for a short-lived signed URL.
     # Signed URLs are generated server-side using the service-role key — the
     # clinician's browser never touches Storage directly or sees our credentials.
+    # file_path itself is removed from the response (internal detail).
     records: list[dict] = []
     for rec in raw_records:
+        file_path = rec.pop("file_path", None)
         file_url: str | None = None
-        if rec.get("file_path"):
+        if file_path:
             try:
-                file_url = get_signed_url(rec["file_path"], expires_in=3600)
+                file_url = get_signed_url(file_path, expires_in=3600)
             except Exception as exc:
                 logger.warning("share: signed URL failed for record %s: %s", rec["id"][:8], exc)
 
-        # Medications extracted from this record
-        meds = (
-            supabase.table("medications")
-            .select("id, name, dosage, frequency, duration, is_active, low_confidence")
-            .eq("record_id", rec["id"])
-            .execute()
-        ).data
-
-        # Lab values extracted from this record
-        labs = (
-            supabase.table("lab_values")
-            .select("id, test_name, value, unit, reference_range, reference_source, is_abnormal")
-            .eq("record_id", rec["id"])
-            .execute()
-        ).data
-
-        records.append({**rec, "file_url": file_url, "medications": meds, "lab_values": labs})
+        records.append({
+            **rec,
+            "file_url":    file_url,
+            "medications": rec.get("medications") or [],
+            "lab_values":  rec.get("lab_values") or [],
+        })
 
     # Audit: every clinician view is logged.
     # actor_id is the first 8 chars of the token — enough to correlate multiple
@@ -278,10 +285,10 @@ async def view_shared_records(request: Request, token: str) -> dict:
         supabase.table("profiles")
         .select("full_name")
         .eq("id", patient_id)
-        .single()
+        .maybe_single()
         .execute()
     )
-    patient_name: str = profile.data["full_name"] if profile.data else "Patient"
+    patient_name: str = (profile.data.get("full_name") if profile and profile.data else None) or "Patient"
 
     # Human-readable scope label shown in the clinician view header
     if grant.get("scope_record_types"):

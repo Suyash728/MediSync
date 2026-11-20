@@ -1,5 +1,5 @@
 """
-Thin LLM helper for the /api/chat endpoint.
+Thin LLM helper for the /chat endpoint.
 
 Exposes one function:
 
@@ -7,7 +7,7 @@ Exposes one function:
 
 PRIMARY:  Groq openai/gpt-oss-120b via AsyncGroq.
 FALLBACK: Gemini gemini-2.5-flash via client.aio.models.generate_content
-          triggered on RateLimitError, APIConnectionError, or APIStatusError.
+          triggered on rate limits, connection errors, 5xx, or a missing Groq key.
 
 This module is intentionally standalone — it does not import from or alter
 services/llm.py, which owns the extraction and summary pipelines.
@@ -28,11 +28,19 @@ _GROQ_TIMEOUT = 20.0   # seconds; chat completions for a focused RAG answer are 
 _groq_client:   Optional[object] = None   # groq.AsyncGroq once initialised
 _gemini_client: Optional[object] = None   # google.genai.Client once initialised
 
-# Groq errors that trigger the Gemini fallback (per CLAUDE.md spec).
+# Groq errors that trigger the Gemini fallback: only failures on Groq's side.
+#   RateLimitError      — 429
+#   APIConnectionError  — network failure (APITimeoutError is a subclass)
+#   InternalServerError — 5xx
+#   RuntimeError        — Groq client unavailable (GROQ_API_KEY not set)
+# We deliberately do NOT catch the broad APIStatusError: that also covers 4xx
+# errors like 400/401/404, which mean our request or config is wrong. Retrying
+# those on Gemini would hide the bug instead of surfacing it.
 _GROQ_FALLBACK_ERRORS = (
     _groq_mod.RateLimitError,
     _groq_mod.APIConnectionError,
-    _groq_mod.APIStatusError,
+    _groq_mod.InternalServerError,
+    RuntimeError,
 )
 
 
@@ -117,9 +125,9 @@ async def complete(
     """Generate a completion, returning (answer_text, provider).
 
     Tries Groq first (openai/gpt-oss-120b, 20 s timeout).
-    Falls back to Gemini gemini-2.5-flash on RateLimitError,
-    APIConnectionError, or APIStatusError — the three errors that indicate
-    Groq is temporarily unavailable rather than a bug in our request.
+    Falls back to Gemini gemini-2.5-flash on the errors in
+    _GROQ_FALLBACK_ERRORS — the ones that mean Groq is unavailable rather than
+    that our request is wrong.
 
     Args:
         prompt:      User-facing message text.
@@ -135,7 +143,7 @@ async def complete(
         return answer, "groq"
 
     except _GROQ_FALLBACK_ERRORS as exc:
-        # These three error types signal a transient Groq-side problem.
+        # Groq is unavailable (see _GROQ_FALLBACK_ERRORS).
         # Fall through to Gemini rather than surfacing the error to the user.
         logger.warning(
             "llm_client: Groq %s — falling back to Gemini. (%s)",

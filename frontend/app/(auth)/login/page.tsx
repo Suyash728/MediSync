@@ -26,12 +26,14 @@ import {
 } from "@/components/ui/card";
 import { Alert, AlertDescription } from "@/components/ui/alert";
 import { createClient } from "@/lib/supabase";
+import { safeRedirectPath } from "@/lib/utils";
 
 // Inner component holds the form logic — separated so Suspense wraps useSearchParams
 function LoginForm() {
   const router       = useRouter();
   const searchParams = useSearchParams();
-  const redirectTo   = searchParams.get("redirect") ?? "/dashboard";
+  // safeRedirectPath blocks open redirects like ?redirect=//evil.com
+  const redirectTo   = safeRedirectPath(searchParams.get("redirect"));
 
   const [email,    setEmail]    = useState("");
   const [password, setPassword] = useState("");

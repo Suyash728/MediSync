@@ -11,6 +11,7 @@ import logging
 
 from fastapi import APIRouter, Depends, HTTPException, status
 
+from services.conflict import prune_orphaned_conflicts
 from utils.auth import get_current_patient
 from utils.db import get_supabase
 from utils.storage import delete_file, get_signed_url
@@ -50,11 +51,12 @@ async def get_record(
         .select("*")
         .eq("id", record_id)
         .eq("patient_id", patient_id)   # belt-and-suspenders ownership check
-        .single()
+        .maybe_single()
         .execute()
     )
 
-    if not result.data:
+    # maybe_single() returns None when no row matches → clean 404, not a 500.
+    if not result or not result.data:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Record not found.",
@@ -108,8 +110,10 @@ async def delete_record(
 ) -> None:
     """Delete a health_record and its associated Storage file.
 
-    Child rows (medications, lab_values, access_log entries) are handled
-    by ON DELETE CASCADE in the schema.
+    Child rows (medications, lab_values, record_chunks) are removed by
+    ON DELETE CASCADE; access_log rows keep the event with record_id set to
+    NULL. Drug-conflict alerts that referenced only this record's drugs are
+    pruned afterwards.
     """
     supabase = get_supabase()
 
@@ -119,11 +123,12 @@ async def delete_record(
         .select("id, patient_id, file_path")
         .eq("id", record_id)
         .eq("patient_id", patient_id)
-        .single()
+        .maybe_single()
         .execute()
     )
 
-    if not result.data:
+    # maybe_single() returns None when no row matches → clean 404, not a 500.
+    if not result or not result.data:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Record not found.",
@@ -138,6 +143,14 @@ async def delete_record(
         except Exception as exc:
             logger.warning("Storage delete failed (continuing with DB delete): %s", exc)
 
-    # Delete the DB row — cascades to medications, lab_values
+    # Delete the DB row — cascades to medications, lab_values, record_chunks
     supabase.table("health_records").delete().eq("id", record_id).execute()
     logger.info("Deleted health_record %s for patient %s", record_id[:8], patient_id[:8])
+
+    # drug_conflicts are keyed by drug name, not record, so they don't cascade.
+    # Remove alerts for drugs that no longer appear in any remaining record.
+    # Non-fatal: the record is already gone; at worst a stale alert remains.
+    try:
+        prune_orphaned_conflicts(patient_id)
+    except Exception as exc:
+        logger.warning("Conflict prune after delete failed: %s", exc)

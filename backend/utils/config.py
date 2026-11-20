@@ -31,7 +31,9 @@ class Settings(BaseSettings):
     abdm_base_url: str = "https://sandbox.abdm.gov.in"
 
     # App config
-    environment: str = "development"
+    # Fail closed: if ENVIRONMENT is unset in a deployment, /docs and
+    # /openapi.json stay hidden. Local dev sets ENVIRONMENT=development in .env.
+    environment: str = "production"
     allowed_origins: list[str] = ["http://localhost:3000"]
 
     model_config = SettingsConfigDict(

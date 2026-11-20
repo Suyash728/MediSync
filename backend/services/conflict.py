@@ -417,26 +417,37 @@ async def run_conflict_check(patient_id: str) -> list[dict]:
             supabase.table("profiles")
             .select("preferred_language")
             .eq("id", patient_id)
-            .single()
+            .maybe_single()
             .execute()
         )
-        fetched = (lang_result.data or {}).get("preferred_language")
+        fetched = ((lang_result.data if lang_result else None) or {}).get("preferred_language")
         if fetched:
             preferred_language = fetched
     except Exception as exc:
         logger.warning("conflict: could not fetch preferred_language for %s: %s", patient_id[:8], exc)
 
-    # Fetch existing conflict pairs so we don't re-insert or reset acknowledgements
+    # Fetch existing conflict pairs so we don't re-insert or reset acknowledgements.
+    #
+    # Rows are stored with display names as written ("Brufen", "Ibuprofen 400mg"),
+    # but detection works on normalised generic names ("ibuprofen"). Comparing
+    # display names would treat "Brufen + Warfarin" and "Ibuprofen + Warfarin"
+    # as different alerts. So we translate stored names back to their
+    # normalised form (using this run's name → norm mapping, falling back to
+    # the lowercased name) and compare on that.
+    display_to_norm: dict[str, str] = {
+        med["name"].lower(): norm for med, norm in norm_pairs
+    }
     existing_result = (
         supabase.table("drug_conflicts")
         .select("drug_a, drug_b")
         .eq("patient_id", patient_id)
         .execute()
     )
-    existing_pairs: set[tuple[str, str]] = {
-        tuple(sorted([r["drug_a"].lower(), r["drug_b"].lower()]))
-        for r in (existing_result.data or [])
-    }
+    existing_pairs: set[tuple[str, str]] = set()
+    for r in existing_result.data or []:
+        norm_a = display_to_norm.get(r["drug_a"].lower(), r["drug_a"].lower())
+        norm_b = display_to_norm.get(r["drug_b"].lower(), r["drug_b"].lower())
+        existing_pairs.add(tuple(sorted([norm_a, norm_b])))
 
     # Check all (i, j) medication pairs — O(n²) but n is small (active meds)
     conflicts_to_insert: list[dict] = []
@@ -458,9 +469,9 @@ async def run_conflict_check(patient_id: str) -> list[dict]:
 
             # Sort display names alphabetically so (A, B) == (B, A) in the DB
             display_a, display_b = sorted([med_a["name"], med_b["name"]])
-            db_key = tuple(sorted([display_a.lower(), display_b.lower()]))
 
-            if db_key in existing_pairs:
+            # Compare on normalised names (see existing_pairs above)
+            if pair_key in existing_pairs:
                 logger.debug(
                     "conflict: %s + %s already recorded, skipping.",
                     display_a, display_b,
@@ -491,10 +502,62 @@ async def run_conflict_check(patient_id: str) -> list[dict]:
             })
 
     if conflicts_to_insert:
-        supabase.table("drug_conflicts").insert(conflicts_to_insert).execute()
+        # Upsert with ignore_duplicates instead of a plain insert: if a row with
+        # the same (patient_id, drug_a, drug_b) already exists — e.g. two uploads
+        # running the check at the same moment — a plain batch insert would hit
+        # uq_patient_drug_pair and lose EVERY new alert in the batch. This way
+        # only the duplicate is skipped, and existing rows keep is_acknowledged.
+        supabase.table("drug_conflicts").upsert(
+            conflicts_to_insert,
+            on_conflict="patient_id,drug_a,drug_b",
+            ignore_duplicates=True,
+        ).execute()
         logger.info(
             "conflict: inserted %d new conflict row(s) for patient %s.",
             len(conflicts_to_insert), patient_id[:8],
         )
 
     return conflicts_to_insert
+
+
+def prune_orphaned_conflicts(patient_id: str) -> int:
+    """Delete conflict alerts whose drugs are no longer in the patient's records.
+
+    Called after a record is deleted. Its medications go with it (ON DELETE
+    CASCADE), but drug_conflicts rows are keyed by drug name, not record, so
+    they would otherwise keep warning about a drug the patient no longer has
+    on file. A conflict stays only if BOTH drug names still exist among the
+    patient's medications.
+
+    Returns the number of alerts removed.
+    """
+    from utils.db import get_supabase
+    supabase = get_supabase()
+
+    meds = (
+        supabase.table("medications")
+        .select("name")
+        .eq("patient_id", patient_id)
+        .execute()
+    ).data or []
+    remaining_names = {m["name"].lower() for m in meds if m.get("name")}
+
+    conflicts = (
+        supabase.table("drug_conflicts")
+        .select("id, drug_a, drug_b")
+        .eq("patient_id", patient_id)
+        .execute()
+    ).data or []
+
+    orphan_ids = [
+        c["id"] for c in conflicts
+        if c["drug_a"].lower() not in remaining_names
+        or c["drug_b"].lower() not in remaining_names
+    ]
+    if orphan_ids:
+        supabase.table("drug_conflicts").delete().in_("id", orphan_ids).execute()
+        logger.info(
+            "conflict: pruned %d orphaned alert(s) for patient %s.",
+            len(orphan_ids), patient_id[:8],
+        )
+    return len(orphan_ids)

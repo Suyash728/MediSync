@@ -103,11 +103,12 @@ async def acknowledge_conflict(
         .select("id, patient_id, is_acknowledged")
         .eq("id", conflict_id)
         .eq("patient_id", patient_id)
-        .single()
+        .maybe_single()
         .execute()
     )
 
-    if not existing.data:
+    # maybe_single() returns None when no row matches → clean 404, not a 500.
+    if not existing or not existing.data:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Conflict alert not found.",

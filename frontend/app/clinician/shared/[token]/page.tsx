@@ -55,7 +55,7 @@ interface SharedRecord {
   document_date:     string | null;
   facility:          string | null;
   doctor:            string | null;
-  file_path:         string | null;
+  file_path?:        string | null;  // no longer sent by the backend; file_url carries the path
   file_url:          string | null;  // signed URL generated server-side, valid 1 hour
   summary:           string | null;
   processing_status: string;
@@ -227,7 +227,7 @@ export default async function SharedRecordPage({
 
 function SharedRecordCard({ record }: { record: SharedRecord }) {
   const typeLabel = RECORD_TYPE_LABELS[record.record_type] ?? record.record_type;
-  const isImage = isImageFile(record.file_url, record.file_path);
+  const isImage = isImageFile(record.file_url, record.file_path ?? null);
 
   const formattedDate = record.document_date
     ? new Date(record.document_date).toLocaleDateString("en-IN", {

@@ -5,7 +5,7 @@
  *   - /dashboard, /timeline, /alerts, /share, /settings, /record/* require auth.
  *     Unauthenticated requests redirect to /login.
  *   - /login and /signup redirect to /dashboard if the user is already logged in.
- *   - All other paths (landing page, /clinician/shared/*) are public.
+ *   - All other paths (landing page, /clinician/shared/*, legacy /shared/*) are public.
  *
  * The createServerClient call here also refreshes the Supabase session cookie
  * on every request, keeping the user logged in across page navigations.
@@ -60,8 +60,13 @@ export async function middleware(request: NextRequest) {
 
   const pathname = request.nextUrl.pathname;
 
-  // Redirect unauthenticated users away from protected pages
-  const isProtected = PROTECTED_PREFIXES.some((p) => pathname.startsWith(p));
+  // Redirect unauthenticated users away from protected pages.
+  // Match whole path segments only: "/share" and "/share/x" are protected, but
+  // "/shared/<token>" (the public legacy clinician link) must NOT be — a plain
+  // startsWith("/share") would send clinicians to /login.
+  const isProtected = PROTECTED_PREFIXES.some(
+    (p) => pathname === p || pathname.startsWith(`${p}/`),
+  );
   if (isProtected && !user) {
     const loginUrl = new URL("/login", request.url);
     loginUrl.searchParams.set("redirect", pathname);

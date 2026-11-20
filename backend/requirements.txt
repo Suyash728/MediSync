@@ -13,10 +13,6 @@ storage3==2.23.2
 supabase-auth==2.23.2
 supabase-functions==2.23.2
 
-# ── Auth / JWT ────────────────────────────────────────────────────────────────
-python-jose[cryptography]==3.3.0
-passlib[bcrypt]==1.7.4
-
 # ── Document parsing (reused from MedInsight) ─────────────────────────────────
 PyMuPDF==1.24.2               # PDF text extraction (fitz)
 pytesseract==0.3.10           # OCR fallback for scanned PDFs
@@ -31,16 +27,12 @@ huggingface-hub==0.23.4
 groq==1.4.0                   # Groq client for openai/gpt-oss-120b
 google-genai==2.8.0           # Gemini vision OCR + LLM fallback (new unified SDK)
 
-# ── TTS (reused from MedInsight) ──────────────────────────────────────────────
-edge-tts==6.1.10
-
 # ── Utilities ────────────────────────────────────────────────────────────────
 pydantic==2.13.4
 pydantic-settings==2.14.1
 httpx==0.28.1                 # >=0.28.1 required by google-genai; supabase 2.23.x is compatible
 tenacity==8.2.3               # Retry transient API errors (Groq/Gemini/Sarvam) with bounded backoff
 python-dotenv==1.0.1
-aiofiles==23.2.1
 
 # ── Rate limiting ────────────────────────────────────────────────────────────
 slowapi==0.1.9                # Decorator-only per-route limits on public/cost-bearing routes

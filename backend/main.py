@@ -22,20 +22,19 @@ app = FastAPI(
     version="0.1.0",
     # Disable the default /docs in production; enable for development
     docs_url="/docs" if settings.environment == "development" else None,
+    openapi_url="/openapi.json" if settings.environment == "development" else None,
     redoc_url=None,
 )
 
 # ── Rate limiting (slowapi) ─────────────────────────────────────────────────────
 # Decorator-only: no SlowAPIMiddleware, so only routes explicitly decorated with
-# @limiter.limit(...) are limited (the public share-view and TTS routes — see
-# routers/share.py and routers/tts.py). In-memory storage is fine at our
+# @limiter.limit(...) are limited: the public share view, and the routes that
+# call paid APIs (upload, chat, TTS). In-memory storage is fine at our
 # single-instance Railway scale — no Redis.
 #
-# get_remote_address (utils/limiter.py) reads the request's client IP. Railway
-# runs the app behind a proxy, so the real client IP only shows up once the
-# process is started with `uvicorn --proxy-headers` (or Railway's equivalent
-# proxy config) — that's a start-command/deploy setting, not something fixable
-# in this file.
+# The limiter keys on the real client IP taken from the rightmost
+# X-Forwarded-For entry (see utils/limiter.py client_ip). Without that, every
+# request behind Railway's proxy would share one bucket.
 app.state.limiter = limiter
 app.add_exception_handler(RateLimitExceeded, _rate_limit_exceeded_handler)
 

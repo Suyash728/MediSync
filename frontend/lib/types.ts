@@ -135,6 +135,7 @@ export interface AccessLog {
   action:
     | "view"
     | "download"
+    | "upload"
     | "share_create"
     | "share_revoke"
     | "share_view";

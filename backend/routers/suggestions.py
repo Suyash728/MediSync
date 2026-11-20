@@ -83,11 +83,12 @@ async def get_suggestions(
         supabase.table("profiles")
         .select("checkup_suggestions, suggestions_generated_at")
         .eq("id", patient_id)
-        .single()
+        .maybe_single()
         .execute()
     )
 
-    row: dict = result.data or {}
+    # maybe_single() returns None (not an empty response) when no row matches.
+    row: dict = (result.data if result else None) or {}
     response = _build_response(
         row.get("checkup_suggestions"), row.get("suggestions_generated_at"),
     )

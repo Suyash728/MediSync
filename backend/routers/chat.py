@@ -14,12 +14,13 @@ Flow:
 
 import logging
 
-from fastapi import APIRouter, Depends, status
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, Request, status
+from pydantic import BaseModel, Field
 
 from services import rag as rag_svc
 from services import llm_client
 from utils.access import require_active_access
+from utils.limiter import limiter
 
 logger = logging.getLogger(__name__)
 
@@ -44,7 +45,10 @@ This is not medical advice.\
 # ── Pydantic models ───────────────────────────────────────────────────────────
 
 class ChatRequest(BaseModel):
-    message: str
+    # Bounded so one request can't push an arbitrarily large prompt to a paid LLM.
+    message: str = Field(..., min_length=1, max_length=2000)
+    # Accepted for API-contract compatibility; chat is currently stateless
+    # (no history), so this is not used yet.
     conversation_id: str | None = None
 
 
@@ -69,13 +73,16 @@ class ChatResponse(BaseModel):
     status_code=status.HTTP_200_OK,
     summary="Answer a patient question using their medical records (RAG) [paid]",
 )
+@limiter.limit("20/minute")
 async def chat(
+    request: Request,
     body: ChatRequest,
     patient_id: str = Depends(require_active_access),
 ) -> ChatResponse:
     """RAG-powered Q&A over the authenticated patient's own records.
 
     Gated: requires an active paid plan or trial (HTTP 402 otherwise).
+    Rate-limited to 20/minute per IP — each answer is a paid LLM call.
     Returns a refused=True response (no LLM call) when retrieval finds nothing
     above the similarity threshold, guaranteeing grounded answers only.
     """
