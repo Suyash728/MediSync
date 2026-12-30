@@ -4,6 +4,8 @@
 
 **A patient-owned health record platform that turns any medical document — typed or handwritten — into a structured, searchable, multilingual health timeline, with automatic drug-conflict detection, grounded AI chat over your own records, and consent-based sharing.**
 
+🔑 **Demo login:** `demo@medisync.app` / `Demo@2026`
+
 ---
 
 ## Table of Contents
